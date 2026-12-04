@@ -11,6 +11,7 @@ class FakeGH:
         self._post_return = post
         self.getitem_url = None
         self.delete_url = None
+        self.delete_urls = []
         self.post_ = []
 
     async def getitem(self, url, url_vars={}):
@@ -19,10 +20,93 @@ class FakeGH:
 
     async def delete(self, url, url_vars):
         self.delete_url = sansio.format_url(url, url_vars)
+        self.delete_urls.append(self.delete_url)
 
     async def post(self, url, url_vars={}, *, data):
         post_url = sansio.format_url(url, url_vars)
         self.post_.append((post_url, data))
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self._data = data
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    async def json(self):
+        return self._data
+
+
+class FakeSession:
+    def __init__(self, data=None, *, exc=None):
+        self.data = data
+        self.exc = exc
+        self.get_urls = []
+
+    def get(self, url, **kwargs):
+        self.get_urls.append(url)
+        if self.exc is not None:
+            raise self.exc
+        return FakeResponse(self.data)
+
+
+RELEASE_CYCLE = {
+    "3.17": {"branch": "main", "status": "feature"},
+    "3.16": {"branch": "3.16", "status": "prerelease"},
+    "3.15": {"branch": "3.15", "status": "bugfix"},
+    "3.14": {"branch": "3.14", "status": "bugfix"},
+    "3.13": {"branch": "3.13", "status": "security"},
+    "3.12": {"branch": "3.12", "status": "security"},
+    "3.11": {"branch": "3.11", "status": "security"},
+    "3.10": {"branch": "3.10", "status": "end-of-life"},
+}
+BUGFIX_LABEL = "needs backport to bugfix branches"
+SECURITY_LABEL = "needs backport to security branches"
+ISSUE_URL = "https://api.github.com/repos/python/cpython/issues/1234"
+LABELS_URL = f"{ISSUE_URL}/labels"
+COMMENTS_URL = f"{ISSUE_URL}/comments"
+BUGFIX_LABEL_URL = f"{LABELS_URL}/needs%20backport%20to%20bugfix%20branches"
+SECURITY_LABEL_URL = f"{LABELS_URL}/needs%20backport%20to%20security%20branches"
+
+
+def meta_label_event(action, labels, *, merged=True, base="main", label=None):
+    data = {
+        "action": action,
+        "number": 1234,
+        "pull_request": {
+            "title": "gh-1: Fix it",
+            "body": "",
+            "merged": merged,
+            "base": {"ref": base},
+            "issue_url": ISSUE_URL,
+            "labels": [{"name": name} for name in labels],
+        },
+    }
+    if label is not None:
+        data["label"] = {"name": label}
+    return sansio.Event(data, event="pull_request", delivery_id="1")
+
+
+def meta_label_gh(labels):
+    issue = {
+        "labels": [{"name": name} for name in labels],
+        "labels_url": f"{LABELS_URL}{{/name}}",
+        "comments_url": COMMENTS_URL,
+    }
+    return FakeGH(getitem={ISSUE_URL: issue})
+
+
+@pytest.fixture(autouse=True)
+def clear_release_cycle_cache():
+    backport._release_cycle_cache.clear()
+    backport._last_good_release_cycle.clear()
 
 
 @pytest.fixture(params=["gh", "GH"])
@@ -469,3 +553,169 @@ async def test_other_branch_created(ref):
     gh = FakeGH()
     await backport.router.dispatch(event, gh)
     assert gh.post_ == []
+
+
+@pytest.mark.parametrize(
+    "meta_labels, branches, deleted",
+    [
+        # A prerelease branch counts as a bugfix branch.
+        (
+            [BUGFIX_LABEL],
+            ["3.16", "3.15", "3.14"],
+            [BUGFIX_LABEL_URL],
+        ),
+        (
+            [SECURITY_LABEL],
+            ["3.13", "3.12", "3.11"],
+            [SECURITY_LABEL_URL],
+        ),
+        (
+            [BUGFIX_LABEL, SECURITY_LABEL],
+            ["3.16", "3.15", "3.14", "3.13", "3.12", "3.11"],
+            [BUGFIX_LABEL_URL, SECURITY_LABEL_URL],
+        ),
+    ],
+)
+async def test_meta_labels_expanded_on_merge(meta_labels, branches, deleted):
+    labels = ["type-bug", *meta_labels]
+    event = meta_label_event("closed", labels)
+    gh = meta_label_gh(labels)
+    session = FakeSession(RELEASE_CYCLE)
+    await backport.router.dispatch(event, gh, session=session)
+    assert session.get_urls == [backport.RELEASE_CYCLE_URL]
+    assert gh.post_ == [
+        (LABELS_URL, [f"needs backport to {branch}" for branch in branches])
+    ]
+    assert gh.delete_urls == deleted
+
+
+async def test_meta_labels_not_expanded_when_closed_unmerged():
+    event = meta_label_event("closed", [BUGFIX_LABEL], merged=False)
+    gh = FakeGH()
+    session = FakeSession(RELEASE_CYCLE)
+    await backport.router.dispatch(event, gh, session=session)
+    assert gh.getitem_url is None
+    assert session.get_urls == []
+
+
+async def test_merge_without_meta_labels():
+    event = meta_label_event("closed", ["needs backport to 3.15"])
+    gh = FakeGH()
+    session = FakeSession(RELEASE_CYCLE)
+    await backport.router.dispatch(event, gh, session=session)
+    assert gh.getitem_url is None
+    assert session.get_urls == []
+
+
+async def test_meta_label_already_removed():
+    # The event payload can be older than the PR's current labels.
+    event = meta_label_event("closed", [BUGFIX_LABEL])
+    gh = meta_label_gh([])
+    session = FakeSession(RELEASE_CYCLE)
+    await backport.router.dispatch(event, gh, session=session)
+    assert session.get_urls == []
+    assert gh.post_ == []
+    assert gh.delete_urls == []
+
+
+@pytest.mark.parametrize(
+    "label, merged",
+    [
+        # A meta label on an open PR waits for the merge.
+        (BUGFIX_LABEL, False),
+        # Another label on a merged PR does not expand the meta label.
+        ("type-bug", True),
+    ],
+)
+async def test_labeled_without_expanding(label, merged):
+    event = meta_label_event(
+        "labeled", [BUGFIX_LABEL, "type-bug"], merged=merged, label=label
+    )
+    gh = FakeGH()
+    await backport.router.dispatch(event, gh, session=FakeSession(RELEASE_CYCLE))
+    assert gh.getitem_url is None
+
+
+async def test_meta_label_expanded_when_added_after_merge():
+    # Only the label that was just added is expanded.
+    labels = [BUGFIX_LABEL, SECURITY_LABEL]
+    event = meta_label_event("labeled", labels, label=SECURITY_LABEL)
+    gh = meta_label_gh(labels)
+    await backport.router.dispatch(event, gh, session=FakeSession(RELEASE_CYCLE))
+    assert gh.post_ == [
+        (
+            LABELS_URL,
+            [
+                "needs backport to 3.13",
+                "needs backport to 3.12",
+                "needs backport to 3.11",
+            ],
+        )
+    ]
+    assert gh.delete_urls == [SECURITY_LABEL_URL]
+
+
+async def test_meta_labels_skip_base_branch_and_existing_labels():
+    labels = [BUGFIX_LABEL, "needs backport to 3.16", "needs backport to 3.14"]
+    event = meta_label_event("closed", labels, base="3.15")
+    gh = meta_label_gh(labels)
+    await backport.router.dispatch(event, gh, session=FakeSession(RELEASE_CYCLE))
+    assert gh.post_ == []
+    assert gh.delete_urls == [BUGFIX_LABEL_URL]
+
+
+async def test_release_cycle_is_cached():
+    session = FakeSession(RELEASE_CYCLE)
+    for _ in range(2):
+        event = meta_label_event("closed", [BUGFIX_LABEL])
+        gh = meta_label_gh([BUGFIX_LABEL])
+        await backport.router.dispatch(event, gh, session=session)
+        assert gh.post_ == [
+            (
+                LABELS_URL,
+                [
+                    "needs backport to 3.16",
+                    "needs backport to 3.15",
+                    "needs backport to 3.14",
+                ],
+            )
+        ]
+    assert session.get_urls == [backport.RELEASE_CYCLE_URL]
+
+
+async def test_release_cycle_fetch_failure_uses_last_good_copy():
+    event = meta_label_event("closed", [BUGFIX_LABEL])
+    await backport.router.dispatch(
+        event, meta_label_gh([BUGFIX_LABEL]), session=FakeSession(RELEASE_CYCLE)
+    )
+    backport._release_cycle_cache.clear()
+
+    gh = meta_label_gh([BUGFIX_LABEL])
+    session = FakeSession(exc=OSError("boom"))
+    await backport.router.dispatch(event, gh, session=session)
+    assert session.get_urls == [backport.RELEASE_CYCLE_URL]
+    assert gh.post_ == [
+        (
+            LABELS_URL,
+            [
+                "needs backport to 3.16",
+                "needs backport to 3.15",
+                "needs backport to 3.14",
+            ],
+        )
+    ]
+    assert gh.delete_urls == [BUGFIX_LABEL_URL]
+
+
+async def test_release_cycle_fetch_failure_leaves_meta_labels():
+    labels = [BUGFIX_LABEL, SECURITY_LABEL]
+    event = meta_label_event("closed", labels)
+    gh = meta_label_gh(labels)
+    session = FakeSession(exc=OSError("boom"))
+    await backport.router.dispatch(event, gh, session=session)
+    assert gh.delete_urls == []
+    assert len(gh.post_) == 1
+    url, data = gh.post_[0]
+    assert url == COMMENTS_URL
+    assert f"`{BUGFIX_LABEL}` and `{SECURITY_LABEL}`" in data["body"]
+    assert "by hand" in data["body"]

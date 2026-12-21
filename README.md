@@ -31,7 +31,7 @@ event to the router of each enabled feature, in the order of
 
 | Feature     | What it does                                                                 |
 | ----------- | ---------------------------------------------------------------------------- |
-| `backport`  | `needs backport to X.Y` labels, the `[X.Y]` title status, copies labels to backports |
+| `backport`  | `needs backport to X.Y` labels, the `needs backport to bugfix branches` and `needs backport to all branches` meta labels, the `[X.Y]` title status, copies labels to backports |
 | `close_pr`  | Closes PRs that merge a maintenance branch into `main`                       |
 | `filepaths` | `docs` and `tests` labels based on the files changed                         |
 | `gh_issue`  | The `bedevere/issue-number` status for `gh-NNNNN` in the title               |
@@ -137,6 +137,13 @@ If the GitHub issue referenced in the PR title is labeled `type-feature`,
 the same label is added to the PR
 - ### Copies main labels to backport
 Copies labels from main PRs to backport PRs
+- ### Expands meta backport labels on merge
+When a PR is merged, replaces `needs backport to bugfix branches` and
+`needs backport to all branches` with the matching `needs backport to X.Y`
+labels, so the branches are chosen at merge time rather than when the PR was
+labelled. Branch statuses come from the
+[release cycle API](https://peps.python.org/api/release-cycle.json).
+Adding a meta label to an already merged PR expands it straight away.
 
 ## PR State Machine
 

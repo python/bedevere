@@ -34,7 +34,7 @@ event to the router of each enabled feature, in the order of
 | `backport`  | `needs backport to X.Y` labels, the `needs backport to bugfix branches` and `needs backport to all branches` meta labels, the `[X.Y]` title status, copies labels to backports |
 | `close_pr`  | Closes PRs that merge a maintenance branch into `main`                       |
 | `filepaths` | `docs` and `tests` labels based on the files changed                         |
-| `gh_issue`  | The `bedevere/issue-number` status for `gh-NNNNN` in the title               |
+| `gh_issue`  | The `bedevere/issue-number` status for `gh-NNNNN` in the title; copies the issue's topic, component and type labels to its PRs |
 | `news`      | The `bedevere/news` status for `Misc/NEWS.d` entries                         |
 | `policy`    | Comments on issues and PRs labeled `AI-needs-explanation` or `AI-guidelines-not-met`; the second label also closes the item and removes the first |
 | `stage`     | The awaiting-review stage labels and comments                                |
@@ -132,9 +132,13 @@ is present. Adding `AI-needs-explanation` to an item that already has
 `AI-guidelines-not-met` does nothing.
 - ### Labels PRs for docs
 Labels PRs for documentation as `docs`
-- ### Copies `type-feature` label from issue to PR
-If the GitHub issue referenced in the PR title is labeled `type-feature`,
-the same label is added to the PR
+- ### Copies labels from issue to PR
+The issue's `topic-*`, `OS-*`, `type-*` and component labels (`docs`,
+`interpreter-core`, `stdlib`, etc.) are copied to open PRs once: when the PR
+is opened or relinked to another issue, and when a label is added to the
+issue. Labels are only added, except that a changed issue type replaces the
+old type on its PRs. A PR with a Security NEWS entry also makes its issue
+`type-security`, with a comment explaining why.
 - ### Copies main labels to backport
 Copies labels from main PRs to backport PRs
 - ### Expands meta backport labels on merge

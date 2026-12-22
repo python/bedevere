@@ -8,6 +8,5 @@ multidict==7.2.1
 packaging==26.4
 pyparsing==3.3.3
 sentry-sdk==3.0.0
-six==1.17.0
 uritemplate==4.2.0
 yarl==1.25.1

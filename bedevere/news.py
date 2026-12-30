@@ -50,14 +50,14 @@ async def check_news(gh, pull_request, files=None):
         files = await util.files_for_PR(gh, pull_request)
     in_next_dir = file_found = False
     for file in files:
-        if not util.is_news_dir(file["file_name"]):
+        if not util.is_news_dir(file["file_name"]) or len(file["patch"]) < 1:
             continue
         in_next_dir = True
         file_path = pathlib.PurePath(file["file_name"])
         if len(file_path.parts) != 5:  # Misc, NEWS.d, next, <subsection>, <entry>
             continue
         file_found = True
-        if FILENAME_RE.match(file_path.name) and len(file["patch"]) >= 1:
+        if FILENAME_RE.match(file_path.name):
             status = create_status(
                 util.StatusState.SUCCESS, description="News entry found in Misc/NEWS.d"
             )

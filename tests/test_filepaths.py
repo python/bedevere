@@ -1,7 +1,9 @@
+from unittest import mock
+
 import pytest
 from gidgethub import sansio
 
-from bedevere import filepaths
+from bedevere import filepaths, gh_issue
 from bedevere.prtype import Labels
 
 from .test_news import check_n_pop_nonews_events
@@ -292,3 +294,39 @@ async def test_no_news_check_when_news_disabled(action):
         assert gh.post_data == [[Labels.tests.value]]
     else:
         assert gh.post_url == []
+
+
+@pytest.mark.parametrize(
+    "features, relabels",
+    [
+        (frozenset({"filepaths", "gh_issue"}), True),
+        (frozenset({"filepaths"}), False),
+    ],
+)
+@pytest.mark.parametrize(
+    "news_dir, is_security", [("Security", True), ("Library", False)]
+)
+async def test_security_pr_relabels_issue(
+    monkeypatch, features, relabels, news_dir, is_security
+):
+    escalate = mock.AsyncMock()
+    monkeypatch.setattr(gh_issue, "escalate_to_security", escalate)
+    filenames = [
+        {"filename": "Lib/foo.py", "patch": ""},
+        {"filename": f"Misc/NEWS.d/next/{news_dir}/{GOOD_BASENAME}", "patch": ""},
+    ]
+    issue = {"labels": [], "labels_url": "https://api.github.com/some/label"}
+    gh = FakeGH(getiter=filenames, getitem=issue)
+    pull_request = {
+        "url": "https://api.github.com/repos/cpython/python/pulls/1234",
+        "title": "gh-1: Fix a security bug",
+        "statuses_url": "https://api.github.com/some/status",
+        "issue_url": "https://api.github.com/repos/cpython/python/issue/1234",
+    }
+    event_data = {"action": "opened", "number": 1234, "pull_request": pull_request}
+    event = sansio.Event(event_data, event="pull_request", delivery_id="1")
+    await filepaths.router.dispatch(event, gh, features=features)
+    if relabels and is_security:
+        escalate.assert_awaited_once_with(gh, pull_request)
+    else:
+        escalate.assert_not_awaited()

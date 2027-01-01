@@ -39,7 +39,7 @@ jobs:
         run: |
           uvx --with tox-uv tox -e py
 
-      - uses: codecov/codecov-action@v7.1.1
+      - uses: codecov/codecov-action@v7.2.0
         if: always()
         with:
           token: ${{ secrets.CODECOV_ORG_TOKEN }}

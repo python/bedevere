@@ -232,6 +232,42 @@ async def test_empty_news_file(action, author_association):
 
 
 @pytest.mark.parametrize("action", ["opened", "reopened", "synchronize"])
+async def test_renamed_news_entry(action):
+    # A pure rename/move of a news entry has an empty patch (issue #642).
+    files = [
+        {
+            "filename": "README",
+            "patch": "@@ -31,3 +31,7 @@ # Licensed to PSF under a Contributor Agreement.",
+        },
+        {
+            "filename": f"Misc/NEWS.d/next/Library/{GOOD_BASENAME}",
+            "previous_filename": f"Misc/NEWS.d/next/Core and Builtins/{GOOD_BASENAME}",
+        },
+    ]
+    issue = {"labels": []}
+    gh = FakeGH(getiter=files, getitem=issue)
+    event_data = {
+        "action": action,
+        "number": 1234,
+        "pull_request": {
+            "url": "https://api.github.com/repos/cpython/python/pulls/1234",
+            "statuses_url": "https://api.github.com/some/status",
+            "issue_url": "https://api.github.com/repos/cpython/python/issue/1234",
+            "issue_comment_url": "https://api.github.com/repos/cpython/python/issue/1234/comments",
+            "author_association": "CONTRIBUTOR",
+        },
+    }
+    await news.check_news(gh, event_data["pull_request"])
+    assert gh.post_url[0] == "https://api.github.com/some/status"
+    post_data = gh.post_data[0]
+    assert post_data["state"] == "failure"
+    assert (
+        post_data["description"]
+        == 'No news entry in Misc/NEWS.d/next/ or "skip news" label found'
+    )
+
+
+@pytest.mark.parametrize("action", ["opened", "reopened", "synchronize"])
 async def test_news_file_not_empty(action):
     files = [
         {
